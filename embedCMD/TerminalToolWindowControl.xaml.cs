@@ -85,7 +85,11 @@ namespace embedCMD
                 Location = new System.Drawing.Point(10, 10),
                 Visible = true
             };
-            startButton.Click += (s, e) => StartEmbeddedTerminal("wt.exe", "Windows Terminal");
+            startButton.Click += (s, e) => {
+                string solutionPath = GetSolutionPath();
+                // 기본적으로 Windows Terminal을 시도하고, 없으면 CMD를 시도하도록 구성 가능
+                StartEmbeddedTerminal("wt.exe", solutionPath);
+            };
 
             // 로그 표시용 라벨 생성
             errorLabel = new System.Windows.Forms.Label
@@ -108,43 +112,83 @@ namespace embedCMD
         }
 
 
-        private void StartEmbeddedTerminal(string executable, string terminalType)
+        private void StartEmbeddedTerminal(string executable, string solutionPath)
         {
             try
             {
                 // 기존 프로세스가 있으면 종료
                 StopEmbeddedTerminal();
 
-                // Windows Terminal 실행 (기본 설정)
-                Process.Start(new ProcessStartInfo
+                string arguments = "";
+                string processName = "";
+
+                // 실행 파일에 따른 인자 및 프로세스 이름 설정
+                if (executable.ToLower().Contains("wt.exe"))
+                {
+                    processName = "WindowsTerminal";
+                    // wt.exe는 -d 옵션으로 시작 디렉토리 지정 가능
+                    if (!string.IsNullOrEmpty(solutionPath))
+                    {
+                        arguments = $"-d \"{solutionPath}\"";
+                    }
+                }
+                else if (executable.ToLower().Contains("powershell.exe"))
+                {
+                    processName = "powershell";
+                    if (!string.IsNullOrEmpty(solutionPath))
+                    {
+                        arguments = $"-NoExit -Command \"Set-Location '{solutionPath}'\"";
+                    }
+                }
+                else if (executable.ToLower().Contains("cmd.exe"))
+                {
+                    processName = "cmd";
+                    if (!string.IsNullOrEmpty(solutionPath))
+                    {
+                        arguments = $"/K \"cd /d {solutionPath}\"";
+                    }
+                }
+                else
+                {
+                    processName = System.IO.Path.GetFileNameWithoutExtension(executable);
+                }
+
+                ProcessStartInfo startInfo = new ProcessStartInfo
                 {
                     FileName = executable,
+                    Arguments = arguments,
                     UseShellExecute = true
-                });
+                };
 
-                // Windows Terminal 프로세스 찾기 (4초 대기)
-                bool embedded = false;
-                for (int attempt = 0; attempt < 40; attempt++) // 40번 시도 (4초)
+                // 작업 디렉토리 설정 (기본)
+                if (!string.IsNullOrEmpty(solutionPath))
                 {
-                    Thread.Sleep(100); // 0.1초씩 대기
+                    startInfo.WorkingDirectory = solutionPath;
+                }
+
+                Process.Start(startInfo);
+
+                // 프로세스 찾기 및 임베딩 (4초 대기)
+                bool embedded = false;
+                for (int attempt = 0; attempt < 40; attempt++)
+                {
+                    Thread.Sleep(100);
                     
-                    // WindowsTerminal 프로세스 찾기
-                    Process[] processes = Process.GetProcessesByName("WindowsTerminal");
-                    
+                    Process[] processes = Process.GetProcessesByName(processName);
                     foreach (Process process in processes)
                     {
+                        // 메인 윈도우 핸들이 있고, 아직 부모가 없는(임베드되지 않은) 프로세스 우선 탐색
                         if (process.MainWindowHandle != IntPtr.Zero)
                         {
-                            // 터미널을 패널의 자식으로 만들기
+                            // 이미 다른 곳에 박혀있는지 확인 (간단하게 체크)
                             IntPtr previousParent = SetParent(process.MainWindowHandle, terminalPanel.Handle);
 
                             if (previousParent != IntPtr.Zero)
                             {
-                                // 성공적으로 임베드됨 - 크기 조정 (컨테이너보다 20픽셀 더 크게)
+                                // 성공적으로 임베드됨
                                 SetWindowPos(process.MainWindowHandle, IntPtr.Zero,
                                            -10, -10, terminalPanel.Width + 20, terminalPanel.Height + 20, 0);
 
-                                // 패널 크기 변경 이벤트 추가
                                 terminalPanel.Resize += (s, args) =>
                                 {
                                     if (!process.HasExited && process.MainWindowHandle != IntPtr.Zero)
@@ -156,38 +200,17 @@ namespace embedCMD
                                 
                                 embeddedTerminalProcess = process;
                                 embedded = true;
-                                
-                                // 성공 시 로그만 기록
-                                ShowLog("Terminal embedded successfully.");
-                                
-                                // 터미널이 임베드된 후 자동으로 프로젝트 폴더로 이동
-                                Task.Run(async () =>
-                                {
-                                    // 터미널이 완전히 준비될 때까지 기다림 (최대 3초)
-                                    for (int i = 0; i < 30; i++)
-                                    {
-                                        await Task.Delay(100);
-                                        if (IsTerminalReady())
-                                        {
-                                            await Task.Delay(500); // 추가로 0.5초 대기
-                                            Dispatcher.Invoke(() => GoToSolutionDirectory());
-                                            break;
-                                        }
-                                    }
-                                });
-                                
+                                ShowLog($"{processName} embedded successfully at {solutionPath}");
                                 break;
                             }
                         }
                     }
-                    
                     if (embedded) break;
                 }
 
-                // 모든 시도 실패 시 메시지 표시
                 if (!embedded)
                 {
-                    ShowLog($"Failed to embed {terminalType}. (4 seconds timeout)");
+                    ShowLog($"Failed to embed {processName}.");
                 }
             }
             catch (Exception ex)
@@ -251,7 +274,6 @@ namespace embedCMD
         {
             if (embeddedTerminalProcess == null || embeddedTerminalProcess.HasExited)
             {
-                return; // 터미널이 실행되지 않음
                 return;
             }
 
